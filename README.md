@@ -5,16 +5,17 @@
 A lightweight GTK4 desktop theme and wallpaper switcher for Ubuntu/GNOME. It provides a floating preview carousel that applies your desktop wallpaper, GNOME GTK theme, icon theme, color scheme and VS Code theme, in a single action.
 
 
-> [!INFO]
+> [!NOTE]
 > The project is inspired by this video : https://www.youtube.com/watch?v=hMtFnb90CDE.
 
 ## Demo
 
-Here is a short demo :
-
 <div style="display: flex; width: 100%; justify-content: center;">
     <video style="max-width:900px; height: auto;" src="img/theme-switcher-demo.mp4" controls></video>
 </div>
+
+> [!TIP]
+> If the video does not appear, you can find it [here](img/theme-switcher-demo.mp4). 
 
 
 
