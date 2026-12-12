@@ -69,6 +69,9 @@ chmod +x ~/theme-switcher/app.py ~/theme-switcher/script.sh
 
 All user-specific paths and theme definitions live in `profiles.json`. The one in this repository is an editable template.
 
+> [!IMPORTANT]
+> Add your config into the `profiles.json` file. Otherwise, the app won't open up.
+
 ### 1. Paths
 
 Configure where your wallpapers, themes, and editor settings are located(`~` paths are expanded automatically by both `app.py` and `script.sh`).
