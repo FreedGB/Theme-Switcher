@@ -63,3 +63,21 @@ entry.search-pill:focus {
     font-weight: 600;
     font-size: 13px;
 }
+
+.status-banner {
+    background-color: rgba(17, 17, 27, 0.9);
+    color: #cdd6f4;
+    border: 1px solid rgba(205, 214, 244, 0.28);
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 13px;
+}
+
+.status-banner.warning {
+    border-color: #f9e2af;
+}
+
+.status-banner.error {
+    border-color: #f38ba8;
+    color: #f5e0dc;
+}

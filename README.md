@@ -22,13 +22,17 @@ A lightweight GTK4 desktop theme and wallpaper switcher for Ubuntu/GNOME. It pro
 ## Project Structure
 
 ```text
-theme-switcher/
-├── app.py          # GTK4 coverflow-style UI launcher
-├── profiles.json   # Paths and theme profiles (single source of truth)
-├── script.sh       # Applies a theme profile (usable via app.py or CLI)
-├── style.css       # Custom GTK4 CSS styling for the floating UI
-├── LICENSE         # MIT License
-└── README.md       # Project documentation
+Theme-Switcher/
+├── app.py              # GTK4 coverflow-style UI launcher (GTK glue)
+├── switcher_core.py    # GTK-free logic: config, thumbnails/cache, carousel layout, scrolling
+├── script.sh           # Applies a theme profile (usable via app.py or CLI)
+├── vscode_theme.py     # Comment-safe editor for VS Code's settings.json (used by script.sh)
+├── profiles.json       # Paths and theme profiles (single source of truth)
+├── style.css           # Custom GTK4 CSS styling for the floating UI
+├── tests/              # Unit and integration tests (python3 -m unittest discover -s tests -t .)
+├── img/                # Screenshot and demo video
+├── LICENSE             # MIT License
+└── README.md           # Project documentation
 ```
 
 
@@ -42,11 +46,15 @@ sudo apt update
 sudo apt install -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pil jq
 ```
 
-*(Optional)* Install `fzf` if you want interactive terminal selection when running `script.sh` without arguments:
+Requirements: GTK 4.8+ (Ubuntu 23.04 / 24.04 or newer; on GTK 4.6 / Ubuntu 22.04 the app runs but the cards are not cover-cropped), Python 3.9+.
+
+*(Optional)* Install `fzf` if you want interactive terminal selection when running `script.sh` without arguments, and `libnotify-bin` (usually preinstalled) for the "profile applied" desktop notification:
 
 ```bash
-sudo apt install -y fzf
+sudo apt install -y fzf libnotify-bin
 ```
+
+*(Optional)* The GNOME Shell theme is only changed if the **User Themes** extension is installed (`sudo apt install gnome-shell-extension-manager` to manage extensions).
 
 
 
@@ -57,20 +65,21 @@ sudo apt install -y fzf
 git clone https://github.com/FreedGB/Theme-Switcher.git
 ```
 
-2. Make the Python launcher and shell script executable:
+2. Make the Python launcher and shell script executable (adapt the path to where you cloned the repository):
 
 ```bash
-chmod +x ~/theme-switcher/app.py ~/theme-switcher/script.sh
+cd Theme-Switcher
+chmod +x app.py script.sh vscode_theme.py
 ```
 
 
 
 ## Configuration (`profiles.json`)
 
-All user-specific paths and theme definitions live in `profiles.json`. The one in this repository is an editable template.
+All user-specific paths and theme definitions live in `profiles.json`. The one in this repository is an editable template with an empty `profiles` list.
 
 > [!IMPORTANT]
-> Add your config into the `profiles.json` file. Otherwise, the app won't open up.
+> Add at least one profile to `profiles.json`. Until then the app opens and shows "No profile configured". Configuration problems (missing file, invalid JSON, profile without a name, duplicate names) are shown at the bottom of the window instead of crashing the app. You can point both the app and the CLI to another file with the `PROFILES_FILE` environment variable.
 
 ### 1. Paths
 
@@ -79,8 +88,8 @@ Configure where your wallpapers, themes, and editor settings are located(`~` pat
 | Field | Description |
 | :--- | :--- |
 | `wallpaper_dir` | Directory containing wallpaper image files. |
-| `gtk_themes_dir` | Directory containing GTK themes (used for GTK4 CSS/asset symlinks) |
-| `vscode_settings_file` | Directory containing GTK themes (used for GTK4 CSS/asset symlinks) |
+| `gtk_themes_dir` | Directory containing GTK themes (used for GTK4 CSS/asset symlinks). `~/.local/share/themes`, `~/.themes` and `/usr/share/themes` are searched too. |
+| `vscode_settings_file` | Path of VS Code's `settings.json` (comments and formatting are preserved). |
 
 
 ### 2. Profiles
@@ -91,11 +100,14 @@ Add or edit entries in the `profiles` array in `profiles.json`:
 | Field | Description |
 | :--- | :--- |
 | `name` | Display name shown in the switcher and used to identify the profile. |
-| `color_scheme` | GNOME color scheme (`"prefer-dark"` or `"default"`). |
-| `wallpaper` | Filename of the wallpaper inside `wallpaper_dir`. |
+| `color_scheme` | GNOME color scheme (`"prefer-dark"`, `"prefer-light"` or `"default"`). |
+| `wallpaper` | Filename of the wallpaper inside `wallpaper_dir` (an absolute or `~` path also works). |
 | `gtk_theme` | Name of the GTK theme to apply via `gsettings` and symlink into `~/.config/gtk-4.0`. |
 | `icon_theme` | Name of the icon theme to apply via `gsettings`. |
 | `vscode_theme` | Exact name of the VS Code color theme written to `workbench.colorTheme`. |
+
+> [!IMPORTANT]
+> Profile names must be unique (if two profiles share a name, only the first one is used).
 
 
 
@@ -106,16 +118,16 @@ Add or edit entries in the `profiles` array in `profiles.json`:
 Launch the GTK4 interface:
 
 ```bash
-~/theme-switcher/app.py
+~/Theme-Switcher/app.py
 ```
 
 - **Type in `Search...`**: Filter profiles by substring match on profile name, wallpaper filename, or GTK theme.
 
-- **`Left` / `Right` arrow keys or Mouse / Trackpad scroll**: Cycle through profiles (works even while the search box is focused).
+- **`Left` / `Right` arrow keys or Mouse / Trackpad scroll**: Cycle through profiles. While you are typing in the search box, the arrows move the text cursor; they navigate once the box is empty or the cursor is at the matching end. `Home` / `End` jump to the first / last profile (empty search box).
 
 - **Click a side card**: Center that card
 
-- **Click the center card or press `Enter`**: Apply the selected profile and exit cleanly.
+- **Click the center card or press `Enter`**: Apply the selected profile. On success a notification is shown and the app exits; if a step fails, the window stays open and the reason is displayed.
 
 - **Press `Esc`**: Close without applying.
 
@@ -123,7 +135,7 @@ Launch the GTK4 interface:
 
 1. Open **Settings -> Keyboard -> View and Customize Shortcuts -> Custom Shortcuts**.
 2. Click **+** (Add Shortcut).
-3. Set **Name** to `Theme Switcher` and **Command** to `/home/<your-username>/theme-switcher/app.py`.
+3. Set **Name** to `Theme Switcher` and **Command** to `/home/<your-username>/Theme-Switcher/app.py`.
 4. Assign your preferred key combination (e.g., `Super + T`).
 
 
@@ -145,21 +157,38 @@ Examples :
 
 ```bash
 # Apply a profile by name
-~/theme-switcher/script.sh --apply "Green Forest"
+~/Theme-Switcher/script.sh --apply "Green Forest"
 
 # Shorthand apply
-~/theme-switcher/script.sh "Green Forest"
+~/Theme-Switcher/script.sh "Green Forest"
 
 # List all configured profile names
-~/theme-switcher/script.sh --list
+~/Theme-Switcher/script.sh --list
 
 # Interactive terminal picker (uses fzf if installed)
-~/theme-switcher/script.sh
+~/Theme-Switcher/script.sh
 ```
 
-## Appearance customization (`sytle.css`)
+#### What `script.sh` does (and does not do)
 
-Edit `style.css` to adjust window transparency, search pill appearance, side-card slant (skewX), border highlights, or slot sizes without modifying `app.py`. Pre-cropped thumbnails are cached in `/tmp/wall_switcher_cache`.
+- Every step reports its own failure on stderr, the other steps still run, and the exit status is `0` (all applied), `1` (at least one step failed) or `2` (usage / configuration problem).
+- **Nothing is ever silently skipped.** A profile may leave `wallpaper`, `gtk_theme`, `icon_theme` or `vscode_theme` undefined, but each missing one is announced ("this profile defines no wallpaper: the current wallpaper was kept"). In the app, the window then stays open with a yellow "Applied with notes" banner (press `Esc` to close); the CLI prints the same `Warning:` lines.
+- **A theme that is not installed is never applied.** If the GTK theme or the icon theme named by a profile cannot be found (`gtk_themes_dir`, `~/.themes`, `~/.local/share/themes`, `/usr/share/themes`, the XDG data directories; same for `icons`), the step is reported as an error and your current theme is kept, instead of letting GNOME fall back to its default theme. `Adwaita`, `Adwaita-dark`, `HighContrast`, `HighContrastInverse` and `Default` are built into GTK and are always accepted.
+- **GTK4 / libadwaita**: links to the theme's `gtk.css`, `gtk-dark.css` and `assets` are created in `~/.config/gtk-4.0`. Links left by a previous profile are removed first, so two themes never get mixed. If a file or link that Theme Switcher did not create already exists there, it is moved to `<name>.theme-switcher.bak` instead of being overwritten.
+- **VS Code**: only the `workbench.colorTheme` value is edited; comments, formatting and symlinked settings files are kept. A file that cannot be parsed is left untouched and reported.
+
+
+### Tests
+
+```bash
+python3 -m unittest discover -s tests -t .
+```
+
+`tests/test_script.py` needs `jq` and replaces `gsettings`/`dconf` with stubs (nothing on your real desktop is changed).
+
+## Appearance customization (`style.css`)
+
+Edit `style.css` to adjust window transparency, search pill appearance, side-card slant (skewX), border highlights, or slot sizes without modifying `app.py`. Thumbnails (2x the card size, so they stay sharp on HiDPI screens) are cached in `$XDG_CACHE_HOME/theme-switcher/thumbs` (`~/.cache/theme-switcher/thumbs`) and generated in the background; unused ones are deleted after 60 days.
 
 ## License
 

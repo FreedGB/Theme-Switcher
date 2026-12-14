@@ -4,14 +4,5 @@
     "gtk_themes_dir": "~/.themes",
     "vscode_settings_file": "~/.config/Code/User/settings.json"
   },
-  "profiles": [
-    {
-      "name": "",
-      "color_scheme": "",
-      "wallpaper": "",
-      "gtk_theme": "",
-      "icon_theme": "",
-      "vscode_theme": ""
-    }
-  ]
+  "profiles": []
 }
