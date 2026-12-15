@@ -28,7 +28,7 @@ Theme-Switcher/
 ├── script.sh           # Applies a theme profile (usable via app.py or CLI)
 ├── vscode_theme.py     # Comment-safe editor for VS Code's settings.json (used by script.sh)
 ├── profiles.json       # Paths and theme profiles (single source of truth)
-├── style.css           # Custom GTK4 CSS styling for the floating UI
+├── style.css           # GTK4 CSS: overlay backdrop, cards, chips, dark and light palettes
 ├── tests/              # Unit and integration tests (python3 -m unittest discover -s tests -t .)
 ├── img/                # Screenshot and demo video
 ├── LICENSE             # MIT License
@@ -39,14 +39,14 @@ Theme-Switcher/
 
 ## Prerequisites
 
+**Requirements:** Python 3.9+ and GTK 4. The interface is developed and checked against GTK 4.14 (Ubuntu 24.04). Older 4.x releases may work with a plainer look; GTK 4.6 (Ubuntu 22.04) is untested.
+
 Install the required system packages on Ubuntu/Debian:
 
 ```bash
 sudo apt update
 sudo apt install -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pil jq
 ```
-
-Requirements: GTK 4.8+ (Ubuntu 23.04 / 24.04 or newer; on GTK 4.6 / Ubuntu 22.04 the app runs but the cards are not cover-cropped), Python 3.9+.
 
 *(Optional)* Install `fzf` if you want interactive terminal selection when running `script.sh` without arguments, and `libnotify-bin` (usually preinstalled) for the "profile applied" desktop notification:
 
@@ -106,8 +106,18 @@ Add or edit entries in the `profiles` array in `profiles.json`:
 | `icon_theme` | Name of the icon theme to apply via `gsettings`. |
 | `vscode_theme` | Exact name of the VS Code color theme written to `workbench.colorTheme`. |
 
-> [!IMPORTANT]
-> Profile names must be unique (if two profiles share a name, only the first one is used).
+Profile names must be unique (if two profiles share a name, only the first one is used).
+
+### 3. Interface options (optional)
+
+```json
+"ui": { "overlay": true, "animations": true }
+```
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `overlay` | `true` | The switcher covers the work area with a dimmed backdrop; the cards are sized for your monitor, and clicking outside them closes it. Set to `false` for the former small floating window. |
+| `animations` | `true` | Cards slide and resize into place. They are also disabled automatically when the desktop's animations are turned off (GNOME *Settings > Accessibility > Reduce animation*). |
 
 
 
@@ -124,6 +134,8 @@ Launch the GTK4 interface:
 - **Type in `Search...`**: Filter profiles by substring match on profile name, wallpaper filename, or GTK theme.
 
 - **`Left` / `Right` arrow keys or Mouse / Trackpad scroll**: Cycle through profiles. While you are typing in the search box, the arrows move the text cursor; they navigate once the box is empty or the cursor is at the matching end. `Home` / `End` jump to the first / last profile (empty search box).
+
+- **What you see**: the selected card shows the profile name; under it, small tags show its mode (dark / light / system), GTK theme, icon theme and VS Code theme (a dashed tag reading *not set* means the profile does not define it), then the dominant colors of the wallpaper. The whole interface switches between a dark and a light look according to the selected profile's `color_scheme`. A counter and the shortcuts are shown below.
 
 - **Click a side card**: Center that card
 
@@ -177,7 +189,6 @@ Examples :
 - **GTK4 / libadwaita**: links to the theme's `gtk.css`, `gtk-dark.css` and `assets` are created in `~/.config/gtk-4.0`. Links left by a previous profile are removed first, so two themes never get mixed. If a file or link that Theme Switcher did not create already exists there, it is moved to `<name>.theme-switcher.bak` instead of being overwritten.
 - **VS Code**: only the `workbench.colorTheme` value is edited; comments, formatting and symlinked settings files are kept. A file that cannot be parsed is left untouched and reported.
 
-
 ### Tests
 
 ```bash
@@ -188,7 +199,7 @@ python3 -m unittest discover -s tests -t .
 
 ## Appearance customization (`style.css`)
 
-Edit `style.css` to adjust window transparency, search pill appearance, side-card slant (skewX), border highlights, or slot sizes without modifying `app.py`. Thumbnails (2x the card size, so they stay sharp on HiDPI screens) are cached in `$XDG_CACHE_HOME/theme-switcher/thumbs` (`~/.cache/theme-switcher/thumbs`) and generated in the background; unused ones are deleted after 60 days.
+Edit `style.css` to adjust the backdrop opacity, the search pill, card corners and shadows, the slant (`skewX`), chips and the dark/light palettes without modifying `app.py`. Card **sizes** are not in the stylesheet: they are computed from the monitor size by `layout_metrics()` in `switcher_core.py` (centre card = 38 % of the screen width, side cards 26 % and 20 % of that). Thumbnails (2x the card size, so they stay sharp on HiDPI screens) are cached in `$XDG_CACHE_HOME/theme-switcher/thumbs` (`~/.cache/theme-switcher/thumbs`) and generated in the background; unused ones are deleted after 60 days.
 
 ## License
 

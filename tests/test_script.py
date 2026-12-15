@@ -72,7 +72,7 @@ class ScriptTests(unittest.TestCase):
         (self.tmp / "profiles.json").write_text(json.dumps(data))
 
     def run_script(self, *args, extra_env=None):
-        env = dict(os.environ, **self.env, **(extra_env or {}))
+        env = {**os.environ, **self.env, **(extra_env or {})}
         return subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=30)
 
     def calls(self):
@@ -231,6 +231,20 @@ class ScriptTests(unittest.TestCase):
         self.assertNotIn("NoSuchTheme", calls)               # nor the shell theme (dconf)
         self.assertEqual(os.readlink(self.gtk4 / "gtk.css"), before, "GTK4 links must stay")
         self.assertIn("icon-theme Papirus", calls)           # the other steps still ran
+
+    def test_not_found_message_is_short_and_clean(self):
+        """Regression: the message listed 10 folders, some as '/usr/share//themes'."""
+        share = f"{self.tmp}/a/:{self.tmp}/b//:/usr/share/:/usr/share"
+        self.profiles({"name": "Ghost", "gtk_theme": "NoSuchTheme"})
+        r = self.run_script("Ghost", extra_env={"XDG_DATA_DIRS": share})
+        self.assertEqual(r.returncode, 1)
+        line = next(l for l in r.stderr.splitlines() if "NoSuchTheme" in l)
+        self.assertNotIn("//", line)
+        self.assertIn("searched: ~/.themes,", line)
+        self.assertRegex(line, r"\+\d+ more\)")
+        listed = line.split("searched: ")[1].split(")")[0].split(", ")
+        self.assertLessEqual(len([x for x in listed if not x.startswith("+")]), 4)
+        self.assertEqual(len(listed), len(set(listed)), "no duplicates")
 
     def test_builtin_gtk_theme_needs_no_directory(self):
         self.theme("ThemeA")

@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Theme Switcher - GTK4 coverflow-style launcher.
 
-All the logic that does not need GTK (configuration, thumbnails, carousel
-layout, scroll handling) lives in switcher_core.py; this file is the GTK glue.
-Requires GTK >= 4.8 for the cover-fit of the cards (4.6 works, with a plainer look).
+All the logic that does not need GTK (configuration, thumbnails, palette, carousel
+geometry, animation maths, scroll handling) lives in switcher_core.py; this file
+is the GTK glue.
+
+Developed and checked against GTK 4.14 (Ubuntu 24.04). Older 4.x releases may work
+with a plainer look, GTK 4.6 (Ubuntu 22.04) is untested.
 """
+import html
 import os
 import shutil
 import subprocess
@@ -27,21 +31,20 @@ SWITCHER_SCRIPT = BASE_DIR / "script.sh"
 APPLY_TIMEOUT_S = 20      # script.sh normally takes well under a second
 PREFETCH_RADIUS = 3       # thumbnails prepared ahead of time on each side of the selection
 MAX_TEXTURES = 16         # decoded thumbnails kept in memory (~2.8 MB each)
+WINDOWED_REFERENCE = (1100, 800)   # layout used when ui.overlay is false
+OFFSETS = (-2, -1, 0, 1, 2)
 
-SLOT_CLASSES = {
-    -2: "slot-m2",
-    -1: "slot-m1",
-     0: "slot-0",
-     1: "slot-p1",
-     2: "slot-p2",
-}
+HINT = "{pos} / {n}     \u00b7     \u2190 \u2192  navigate     \u00b7     Enter  apply     \u00b7     Esc  close"
+
+
+def _esc(text):
+    return html.escape(str(text), quote=False)     # Pango markup: & < > only
 
 
 class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
     def __init__(self, app, executor):
         super().__init__(application=app, title="Theme Switcher")
         self.executor = executor
-        self.set_default_size(1120, 440)
         self.set_decorated(False)
 
         self.config = core.load_config(PROFILES_FILE)
@@ -50,9 +53,24 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         self.selected_idx = 0
         self.slots = []
 
+        self._overlay_mode = bool(self.config.ui["overlay"])
+        self._animations = bool(self.config.ui["animations"])
+        if self._overlay_mode:
+            self._layout = core.layout_metrics(*self._screen_size())
+            self.maximize()
+        else:
+            self._layout = core.layout_metrics(*WINDOWED_REFERENCE)
+            self.set_default_size(self._layout.stage_width + 48, self._layout.stage_height + 260)
+
         self._textures = OrderedDict()   # thumbnail path -> Gdk.Texture (LRU)
         self._pending = set()            # wallpaper paths being processed by a worker
         self._unavailable = {}           # wallpaper path -> reason (missing, unreadable...)
+        self._palettes = {}              # wallpaper path -> (Gdk.Texture | None, number of colors)
+        self._palette_pending = set()
+        self._geo = {}                   # offset -> core.Geo currently displayed
+        self._anim_from = None
+        self._anim_t0 = None
+        self._tick_id = 0
         self._scroll = core.ScrollAccumulator()
         self._applying = False
         self._closed = False
@@ -61,70 +79,118 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         self._apply_timeout_id = 0
         self._apply_timed_out = False
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
-        root.set_valign(Gtk.Align.CENTER)
-        root.set_halign(Gtk.Align.CENTER)
-        root.set_margin_top(24)
-        root.set_margin_bottom(24)
-        root.set_margin_start(24)
-        root.set_margin_end(24)
-        self.set_child(root)
+        # ---- widget tree -------------------------------------------------
+        self.outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.outer.add_css_class("ts-root")
+        self.outer.add_css_class("ts-overlay" if self._overlay_mode else "ts-windowed")
+        self.outer.add_css_class("scheme-dark")
+        self.outer.set_hexpand(True)
+        self.outer.set_vexpand(True)
+        self.set_child(self.outer)
+
+        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.root.set_halign(Gtk.Align.CENTER)
+        self.root.set_valign(Gtk.Align.CENTER)
+        self.root.set_hexpand(True)
+        self.root.set_vexpand(True)
+        self.root.set_margin_top(24)
+        self.root.set_margin_bottom(24)
+        self.root.set_margin_start(24)
+        self.root.set_margin_end(24)
+        self.outer.append(self.root)
 
         self.search_entry = Gtk.SearchEntry()
-        self.search_entry.set_placeholder_text("Search...")
+        if hasattr(self.search_entry, "set_placeholder_text"):     # GTK >= 4.10
+            self.search_entry.set_placeholder_text("Search...")
         self.search_entry.add_css_class("search-pill")
         self.search_entry.set_halign(Gtk.Align.CENTER)
         self.search_entry.set_sensitive(bool(self.profiles))
         self.search_entry.connect("search-changed", self.on_search_changed)
-        root.append(self.search_entry)
+        self.root.append(self.search_entry)
 
-        self.strip_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        self.strip_box.set_halign(Gtk.Align.CENTER)
-        self.strip_box.set_valign(Gtk.Align.CENTER)
-        root.append(self.strip_box)
+        # The cards live in a Gtk.Fixed so each gets exactly the size and position
+        # computed by core.slot_geometry(); that is also what makes sliding possible.
+        self.strip = Gtk.Fixed()
+        self.strip.set_halign(Gtk.Align.CENTER)
+        self.strip.set_size_request(self._layout.stage_width, self._layout.stage_height)
+        self.root.append(self.strip)
 
         self.empty_label = Gtk.Label(label="No matching themes")
         self.empty_label.add_css_class("wall-badge")
         self.empty_label.set_visible(False)
-        root.append(self.empty_label)
+        self.root.append(self.empty_label)
 
-        # Feedback line: configuration problems, "Applying...", apply errors
+        # Details of the selected profile
+        self.meta_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.meta_box.set_halign(Gtk.Align.CENTER)
+        self.meta_box.set_margin_top(10)
+        self.chips = {}
+        for key in ("mode", "gtk", "icons", "code"):
+            chip = Gtk.Label()
+            chip.add_css_class("chip")
+            self.meta_box.append(chip)
+            self.chips[key] = chip
+        self.palette_pic = Gtk.Picture()
+        self.palette_pic.set_valign(Gtk.Align.CENTER)
+        self.palette_pic.set_visible(False)
+        self.meta_box.append(self.palette_pic)
+        self.root.append(self.meta_box)
+
+        self.hint_label = Gtk.Label()
+        self.hint_label.add_css_class("hint")
+        self.hint_label.set_margin_top(14)
+        self.root.append(self.hint_label)
+
+        # Feedback line: configuration problems, "Applying...", apply errors/notes
         self.status_label = Gtk.Label()
         self.status_label.add_css_class("status-banner")
         self.status_label.set_wrap(True)
-        self.status_label.set_max_width_chars(80)
+        self.status_label.set_max_width_chars(70)
         self.status_label.set_justify(Gtk.Justification.CENTER)
+        self.status_label.set_halign(Gtk.Align.CENTER)
+        self.status_label.set_margin_top(16)
         self.status_label.set_visible(False)
-        root.append(self.status_label)
+        self.root.append(self.status_label)
 
-        # Build 5 persistent slot widgets (-2, -1, 0, 1, 2) once
-        for offset in (-2, -1, 0, 1, 2):
-            overlay = Gtk.Overlay()
-            overlay.add_css_class("card-slot")
+        # Five persistent cards (offsets -2..2).
+        for offset in OFFSETS:
+            card = Gtk.Overlay()
+            card.add_css_class("card-slot")
+            card.set_overflow(Gtk.Overflow.HIDDEN)     # clips the picture to the rounded corners
+            # An empty base child fixes the card's size at the requested one; the picture is
+            # an overlay layer, which GTK does not count in the size (a texture would otherwise
+            # impose its own 1120 px width).
+            card.set_child(Gtk.Box())
 
             picture = Gtk.Picture()
             if hasattr(picture, "set_content_fit"):          # GTK >= 4.8
                 picture.set_content_fit(Gtk.ContentFit.COVER)
-            overlay.set_child(picture)
+            card.add_overlay(picture)
+
+            note = Gtk.Label()
+            note.add_css_class("card-note")
+            note.set_halign(Gtk.Align.CENTER)
+            note.set_valign(Gtk.Align.CENTER)
+            note.set_visible(False)
+            card.add_overlay(note)
 
             badge = Gtk.Label()
             badge.add_css_class("wall-badge")
             badge.set_halign(Gtk.Align.CENTER)
             badge.set_valign(Gtk.Align.END)
             badge.set_margin_bottom(14)
-            overlay.add_overlay(badge)
+            badge.set_visible(False)
+            card.add_overlay(badge)
 
             click = Gtk.GestureClick()
             click.connect("released", self.on_slot_clicked, offset)
-            overlay.add_controller(click)
+            card.add_controller(click)
 
-            self.strip_box.append(overlay)
+            card.set_visible(False)
+            self.strip.put(card, 0, 0)
             self.slots.append({
-                "offset": offset,
-                "overlay": overlay,
-                "picture": picture,
-                "badge": badge,
-                "target_idx": None,
+                "offset": offset, "card": card, "picture": picture, "badge": badge,
+                "note": note, "has_note": False, "role": None, "target_idx": None,
             })
 
         # Keyboard navigation (CAPTURE phase so Left/Right work while typing in search)
@@ -139,11 +205,56 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         scroll_ctrl.connect("scroll-end", self.on_scroll_end)
         self.add_controller(scroll_ctrl)
 
+        # A click on the dimmed backdrop (outside every card) closes the overlay
+        backdrop = Gtk.GestureClick()
+        backdrop.connect("released", self.on_backdrop_clicked)
+        self.outer.add_controller(backdrop)
+
+        if self._overlay_mode:
+            self.connect("map", self._on_map)
+
         if self.config.problems:
             shown = core.summarize_errors("\n".join(self.config.problems), hint="")
             self._set_status(shown, "warning" if self.profiles else "error")
 
         self.update_strip()
+
+    # ------------------------------------------------------------------ #
+    # Screen / layout
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _screen_size(monitor=None):
+        try:
+            if monitor is None:
+                monitor = Gdk.Display.get_default().get_monitors().get_item(0)
+            geo = monitor.get_geometry()
+            return geo.width, geo.height
+        except Exception:
+            return 1920, 1080
+
+    def _on_map(self, *_args):
+        """Once the window exists, size the cards for the monitor it is really on."""
+        try:
+            surface = self.get_surface()
+            monitor = Gdk.Display.get_default().get_monitor_at_surface(surface) if surface else None
+        except Exception:
+            monitor = None
+        if monitor is None:
+            return
+        new_layout = core.layout_metrics(*self._screen_size(monitor))
+        if new_layout != self._layout:
+            self._layout = new_layout
+            self.strip.set_size_request(new_layout.stage_width, new_layout.stage_height)
+            self.update_strip()
+
+    def _animations_enabled(self):
+        if not self._animations:
+            return False
+        settings = Gtk.Settings.get_default()
+        try:
+            return bool(settings.get_property("gtk-enable-animations")) if settings else True
+        except Exception:
+            return True
 
     # ------------------------------------------------------------------ #
     # Status banner
@@ -167,16 +278,20 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         self.update_strip()
 
     def move_selection(self, delta: int):
-        if not self.filtered:
+        n = len(self.filtered)
+        if not n:
             return
-        self.selected_idx = (self.selected_idx + delta) % len(self.filtered)
-        self.update_strip()
+        self.selected_idx = (self.selected_idx + delta) % n
+        self.update_strip(delta if n > 1 else 0)
 
     def jump_to(self, idx: int):
-        if not self.filtered:
+        n = len(self.filtered)
+        if not n:
             return
-        self.selected_idx = max(0, min(idx, len(self.filtered) - 1))
-        self.update_strip()
+        old = self.selected_idx
+        self.selected_idx = max(0, min(idx, n - 1))
+        delta = core.ring_delta(old, self.selected_idx, n)
+        self.update_strip(delta if abs(delta) <= 2 else 0)     # far jumps just snap
 
     # ------------------------------------------------------------------ #
     # Thumbnails (generated off the UI thread)
@@ -232,7 +347,8 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
                 self._unavailable[key] = result.error
         except Exception as e:                             # defensive: never break the main loop
             self._unavailable[key] = str(e)
-        self.update_strip()
+        self._refresh_content()
+        self._refresh_meta()
         return GLib.SOURCE_REMOVE
 
     def _prefetch(self):
@@ -245,57 +361,205 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
                     self._request_thumb(path)
 
     # ------------------------------------------------------------------ #
+    # Palette of the selected wallpaper (computed in a worker, shown as swatches)
+    # ------------------------------------------------------------------ #
+    def _request_palette(self, wallpaper_path):
+        key = str(wallpaper_path)
+        if self._closed or key in self._palettes or key in self._palette_pending or key in self._unavailable:
+            return
+        self._palette_pending.add(key)
+        try:
+            future = self.executor.submit(core.palette_for, wallpaper_path)
+        except RuntimeError:
+            self._palette_pending.discard(key)
+            return
+        future.add_done_callback(lambda f, k=key: GLib.idle_add(self._on_palette_ready, k, f))
+
+    def _on_palette_ready(self, key, future):
+        self._palette_pending.discard(key)
+        if self._closed or future.cancelled():
+            return GLib.SOURCE_REMOVE
+        texture, count = None, 0
+        try:
+            result = future.result()
+            if result.png:
+                texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(result.png))
+                count = len(result.colors)
+        except Exception:
+            texture, count = None, 0
+        self._palettes[key] = (texture, count)
+        self._refresh_meta()
+        return GLib.SOURCE_REMOVE
+
+    # ------------------------------------------------------------------ #
     # Rendering
     # ------------------------------------------------------------------ #
-    def update_strip(self):
+    def update_strip(self, delta: int = 0):
+        """Refresh everything after the selection or the filter changed.
+        `delta` != 0 slides the cards from where they were; 0 just places them."""
         n = len(self.filtered)
+        self._stop_animation()
         if n == 0:
-            self.strip_box.set_visible(False)
+            self.strip.set_visible(False)
+            self.meta_box.set_visible(False)
+            self.hint_label.set_visible(False)
             self.empty_label.set_label(
                 "No matching themes" if self.profiles else "No profile configured - see README (profiles.json)")
             self.empty_label.set_visible(True)
             return
 
-        self.strip_box.set_visible(True)
+        self.strip.set_visible(True)
+        self.meta_box.set_visible(True)
         self.empty_label.set_visible(False)
-        visible = set(core.visible_offsets(n))
+        self.hint_label.set_label(HINT.format(pos=self.selected_idx + 1, n=n))
+        self.hint_label.set_visible(True)
 
+        self._refresh_content()
+        self._refresh_meta()
+
+        if delta and n > 1 and self._geo and self._animations_enabled():
+            self._start_slide(delta)
+        else:
+            self._place_rest()
+        self._prefetch()
+
+    def _refresh_content(self):
+        """Pictures, names and notes of the visible cards (no geometry here)."""
+        n = len(self.filtered)
+        if n == 0:
+            return
+        visible = set(core.visible_offsets(n))
         # Centre first, so its thumbnail is requested before the neighbours'
         for slot in sorted(self.slots, key=lambda s: abs(s["offset"])):
             offset = slot["offset"]
-            overlay = slot["overlay"]
-            picture = slot["picture"]
-            badge = slot["badge"]
-
             if offset not in visible:
-                overlay.set_visible(False)
+                slot["card"].set_visible(False)
                 slot["target_idx"] = None
                 continue
-
             idx = (self.selected_idx + offset) % n
             item = self.filtered[idx]
-
-            for cls in SLOT_CLASSES.values():
-                overlay.remove_css_class(cls)
-            overlay.add_css_class(SLOT_CLASSES[offset])
-
-            overlay.set_visible(True)
-            picture.set_paintable(self._texture_for(item["wallpaper_path"]))
             slot["target_idx"] = idx
-
-            overlay.remove_css_class("card-center")
-            overlay.remove_css_class("card-side")
-            overlay.add_css_class("card-center" if offset == 0 else "card-side")
+            slot["card"].set_visible(True)
+            slot["picture"].set_paintable(self._texture_for(item["wallpaper_path"]))
 
             if offset == 0:
-                reason = self._unavailable.get(str(item["wallpaper_path"])) if item["wallpaper_path"] else None
-                badge.set_label(item["name"] + ("   \u26a0 wallpaper unavailable" if reason else ""))
-                badge.set_tooltip_text(reason or None)
-                badge.set_visible(True)
-            else:
-                badge.set_visible(False)
+                path = item["wallpaper_path"]
+                reason = self._unavailable.get(str(path)) if path else None
+                slot["badge"].set_label(item["name"])
+                slot["badge"].set_tooltip_text(reason or None)
+                if path is None:
+                    slot["note"].set_label("No wallpaper defined")
+                    slot["has_note"] = True
+                elif reason:
+                    slot["note"].set_label("Wallpaper unavailable")
+                    slot["has_note"] = True
+                else:
+                    slot["has_note"] = False
+                self._sync_extras(slot)
 
-        self._prefetch()
+    def _sync_extras(self, slot):
+        """Name tag and note are only shown on the card that currently looks like the centre one."""
+        centred = slot["offset"] == 0 and slot["role"] == "center"
+        slot["badge"].set_visible(centred)
+        slot["note"].set_visible(centred and slot["has_note"])
+
+    def _refresh_meta(self):
+        """Chips (mode, GTK, icons, VS Code), color palette and light/dark scheme of the selection."""
+        if not self.filtered:
+            return
+        item = self.filtered[self.selected_idx]
+        scheme = core.scheme_info(item.get("color_scheme"))
+
+        for cls in ("scheme-dark", "scheme-light"):
+            self.outer.remove_css_class(cls)
+        self.outer.add_css_class("scheme-dark" if scheme.dark else "scheme-light")
+
+        self._set_chip(self.chips["mode"], scheme.glyph, scheme.label)
+        self._set_chip(self.chips["gtk"], "GTK", item.get("gtk_theme"))
+        self._set_chip(self.chips["icons"], "Icons", item.get("icon_theme"))
+        self._set_chip(self.chips["code"], "Code", item.get("vscode_theme"))
+
+        path = item["wallpaper_path"]
+        entry = self._palettes.get(str(path)) if path else None
+        if entry and entry[0] is not None:
+            texture, count = entry
+            width = count * core.PALETTE_DOT + (count - 1) * core.PALETTE_GAP
+            self.palette_pic.set_size_request(width, core.PALETTE_DOT)
+            self.palette_pic.set_paintable(texture)
+            self.palette_pic.set_visible(True)
+        else:
+            self.palette_pic.set_visible(False)
+            if path is not None:
+                self._request_palette(path)
+
+    @staticmethod
+    def _set_chip(label, prefix, value):
+        if isinstance(value, str) and value.strip():
+            label.set_markup(f"<span alpha='60%'>{_esc(prefix)}</span>  {_esc(value)}")
+            label.remove_css_class("unset")
+        else:
+            label.set_markup(f"<span alpha='60%'>{_esc(prefix)}</span>  not set")
+            label.add_css_class("unset")
+
+    # ------------------------------------------------------------------ #
+    # Geometry and sliding animation
+    # ------------------------------------------------------------------ #
+    def _role_for(self, geo):
+        threshold = (self._layout.center_w + self._layout.side1_w) / 2
+        return "center" if geo.w >= threshold else "side"
+
+    def _apply_geometries(self, geos):
+        for slot in self.slots:
+            geo = geos.get(slot["offset"])
+            if geo is None:
+                continue
+            card = slot["card"]
+            self.strip.move(card, geo.x, geo.y)
+            card.set_size_request(round(geo.w), round(geo.h))
+            card.set_opacity(geo.opacity)
+            self._geo[slot["offset"]] = geo
+            role = self._role_for(geo)
+            if role != slot["role"]:
+                card.remove_css_class("card-center" if role == "side" else "card-side")
+                card.add_css_class("card-center" if role == "center" else "card-side")
+                slot["role"] = role
+                self._sync_extras(slot)
+
+    def _place_rest(self):
+        n = len(self.filtered)
+        self._apply_geometries({o: core.slot_geometry(self._layout, o) for o in core.visible_offsets(n)})
+
+    def _start_slide(self, delta):
+        n = len(self.filtered)
+        self._anim_from = core.start_geometries(self._layout, n, delta, dict(self._geo))
+        self._anim_t0 = None
+        self._apply_geometries(self._anim_from)          # frame 0: cards still where they were
+        self._tick_id = self.add_tick_callback(self._on_tick)
+
+    def _on_tick(self, _widget, clock, *_args):
+        if self._anim_from is None:
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+        now_ms = clock.get_frame_time() / 1000.0
+        if self._anim_t0 is None:
+            self._anim_t0 = now_ms
+        t = (now_ms - self._anim_t0) / core.SLIDE_DURATION_MS
+        eased = core.ease_out_cubic(t)
+        geos = {}
+        for offset, start in self._anim_from.items():
+            geos[offset] = core.lerp_geo(start, core.slot_geometry(self._layout, offset), eased)
+        self._apply_geometries(geos)
+        if t >= 1.0:
+            self._anim_from = None
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def _stop_animation(self):
+        if self._tick_id:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        self._anim_from = None
 
     # ------------------------------------------------------------------ #
     # Input
@@ -303,13 +567,20 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
     def on_slot_clicked(self, _gesture, _n_press, _x, _y, offset):
         if self._applying:
             return
-        target_slot = next((s for s in self.slots if s["offset"] == offset), None)
-        if not target_slot or target_slot["target_idx"] is None:
+        slot = next((s for s in self.slots if s["offset"] == offset), None)
+        if not slot or slot["target_idx"] is None:
             return
-        self.selected_idx = target_slot["target_idx"]
-        self.update_strip()
+        self.selected_idx = slot["target_idx"]
+        self.update_strip(offset)
         if offset == 0:
             self.apply_current()
+
+    def on_backdrop_clicked(self, _gesture, _n_press, x, y):
+        if not self._overlay_mode or self._applying:
+            return
+        picked = self.outer.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if picked in (self.outer, self.root, self.strip):
+            self.close_app()
 
     def on_scroll(self, _ctrl, dx, dy):
         if self._applying:
@@ -360,6 +631,7 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
             self.apply_current()
             return True
         return False
+
 
     # ------------------------------------------------------------------ #
     # Applying a profile (asynchronous, with feedback)

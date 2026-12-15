@@ -270,6 +270,210 @@ class ThumbTests(TmpMixin, unittest.TestCase):
         self.assertEqual(core.prune_cache(60), 0)
 
 
+class LayoutTests(unittest.TestCase):
+    def test_strip_always_fits_the_screen(self):
+        for w, h in [(1024, 768), (1280, 720), (1366, 768), (1600, 900), (1920, 1080),
+                     (2560, 1440), (3440, 1440), (3840, 2160), (5120, 1440)]:
+            lay = core.layout_metrics(w, h)
+            self.assertLessEqual(lay.stage_width + 24, w, f"{w}x{h}")
+            self.assertLessEqual(lay.stage_height + 260, h, f"{w}x{h}: room for search, info, hint, banner")
+
+    def test_proportions(self):
+        lay = core.layout_metrics(1920, 1080)
+        self.assertAlmostEqual(lay.center_h / lay.center_w, 310 / 560, delta=0.01)
+        self.assertGreater(lay.center_w, lay.side1_w)
+        self.assertGreater(lay.side1_w, lay.side2_w)
+        self.assertGreater(lay.center_h, lay.side1_h)
+        self.assertGreater(lay.side1_h, lay.side2_h)
+        self.assertGreaterEqual(lay.side2_w, 80, "side cards must stay recognisable (old design: 68 px)")
+
+    def test_bounded_on_huge_and_tiny_screens(self):
+        self.assertEqual(core.layout_metrics(8000, 4000).center_w, 980)
+        self.assertGreaterEqual(core.layout_metrics(600, 400).center_w, 360)
+
+    def test_size_for_and_pitch(self):
+        lay = core.layout_metrics(1920, 1080)
+        self.assertEqual(lay.size_for(0), (lay.center_w, lay.center_h))
+        self.assertEqual(lay.size_for(-1), lay.size_for(1))
+        self.assertEqual(lay.size_for(2), (lay.side2_w, lay.side2_h))
+        self.assertEqual(lay.pitch, round((lay.center_w + lay.side1_w) / 2) + lay.spacing)
+
+
+class SchemeTests(unittest.TestCase):
+    def test_mapping(self):
+        self.assertTrue(core.scheme_info("prefer-dark").dark)
+        self.assertFalse(core.scheme_info("prefer-light").dark)
+        self.assertFalse(core.scheme_info("default").dark)
+        self.assertEqual(core.scheme_info("default").label, "System")
+
+    def test_missing_or_unknown(self):
+        self.assertEqual(core.scheme_info(None).key, "prefer-dark")      # same default as script.sh
+        self.assertEqual(core.scheme_info("").key, "prefer-dark")
+        self.assertEqual(core.scheme_info("weird").key, "default")
+
+
+class AnimationTests(unittest.TestCase):
+    lay = core.layout_metrics(1920, 1080)
+
+    def test_easing(self):
+        self.assertEqual(core.ease_out_cubic(0), 0)
+        self.assertEqual(core.ease_out_cubic(1), 1)
+        self.assertEqual(core.ease_out_cubic(5), 1)
+        self.assertEqual(core.ease_out_cubic(-1), 0)
+        vals = [core.ease_out_cubic(t / 20) for t in range(21)]
+        self.assertEqual(vals, sorted(vals))
+        self.assertGreater(core.ease_out_cubic(0.5), 0.5, "ease-out: fast start")
+
+    def test_geometry_is_contiguous_and_symmetric(self):
+        L = self.lay
+        geos = {o: core.slot_geometry(L, o) for o in range(-3, 4)}
+        for o in range(-3, 3):
+            self.assertAlmostEqual(geos[o].x + geos[o].w + L.spacing, geos[o + 1].x, delta=0.01, msg=f"gap at {o}")
+        for o in range(1, 4):
+            self.assertAlmostEqual(geos[o].x + geos[o].w / 2 - L.stage_width / 2,
+                                   -(geos[-o].x + geos[-o].w / 2 - L.stage_width / 2), delta=0.01)
+
+    def test_strip_extent_matches_layout(self):
+        L = self.lay
+        g2, gm2 = core.slot_geometry(L, 2), core.slot_geometry(L, -2)
+        self.assertAlmostEqual(gm2.x, core.STAGE_PAD_X, delta=0.01)
+        self.assertAlmostEqual(g2.x + g2.w, L.stage_width - core.STAGE_PAD_X, delta=0.01)
+        self.assertEqual(L.stage_width, L.strip_width + 2 * core.STAGE_PAD_X)
+
+    def test_overflow_margin_covers_skew_and_shadow(self):
+        """Cards are skewed by 6 deg: the top/bottom edge moves by tan(6 deg) * h / 2."""
+        import math
+        L = self.lay
+        skew = math.tan(math.radians(6)) * L.center_h / 2
+        self.assertGreater(core.STAGE_PAD_X, skew + 20)
+        self.assertGreaterEqual(core.STAGE_PAD_BOTTOM, 40)
+
+    def test_cards_are_vertically_centred(self):
+        L = self.lay
+        for o in range(-2, 3):
+            g = core.slot_geometry(L, o)
+            self.assertAlmostEqual((g.y - core.STAGE_PAD_TOP) * 2 + g.h, L.center_h, delta=0.01)
+        self.assertEqual(core.slot_geometry(L, 0).y, core.STAGE_PAD_TOP)
+
+    def test_lerp(self):
+        a, b = core.Geo(0, 0, 100, 50, 0.0), core.Geo(100, 20, 300, 150, 1.0)
+        self.assertEqual(core.lerp_geo(a, b, 0), a)
+        self.assertEqual(core.lerp_geo(a, b, 1), b)
+        self.assertEqual(core.lerp_geo(a, b, 0.5), core.Geo(50, 10, 200, 100, 0.5))
+        self.assertEqual(core.lerp_geo(a, b, 9), b)
+
+    def test_source_offset(self):
+        vis = set(core.visible_offsets(10))
+        self.assertEqual(core.source_offset(0, 1, 10, vis), 1)       # the new centre was the right neighbour
+        self.assertEqual(core.source_offset(0, -1, 10, vis), -1)
+        self.assertEqual(core.source_offset(2, 1, 10, vis), 3)       # came from outside (extrapolated)
+        v2 = set(core.visible_offsets(2))                             # {0, 1}
+        self.assertEqual(core.source_offset(1, 1, 2, v2), 0)          # ring: wraps to the other card
+        self.assertEqual(core.source_offset(0, 1, 2, v2), 1)
+
+    def test_start_geometries_move_forward(self):
+        L, n = self.lay, 10
+        start = core.start_geometries(L, n, +1, {})
+        # the new centre card starts where the old right neighbour was, and is fully visible
+        self.assertEqual(start[0], core.slot_geometry(L, 1))
+        self.assertEqual(start[-2], core.slot_geometry(L, -1))
+        # the far-right card comes from outside the strip: transparent, at the extrapolated spot
+        self.assertEqual(start[2].opacity, 0.0)
+        self.assertEqual((start[2].x, start[2].w), (core.slot_geometry(L, 3).x, core.slot_geometry(L, 3).w))
+
+    def test_start_geometries_move_backward(self):
+        L = self.lay
+        start = core.start_geometries(L, 10, -1, {})
+        self.assertEqual(start[0], core.slot_geometry(L, -1))
+        self.assertEqual(start[-2].opacity, 0.0)
+
+    def test_chained_move_starts_from_the_live_geometry(self):
+        L = self.lay
+        live = {o: core.lerp_geo(core.slot_geometry(L, o + 1), core.slot_geometry(L, o), 0.5) for o in range(-2, 3)}
+        start = core.start_geometries(L, 10, +1, live)
+        self.assertEqual(start[0], live[1], "item continues from where it currently is, no snap")
+
+    def test_small_rings_never_start_from_nowhere(self):
+        L = self.lay
+        for n in (2, 3, 4):
+            for delta in (-1, 1):
+                start = core.start_geometries(L, n, delta, {})
+                self.assertEqual(set(start), set(core.visible_offsets(n)))
+                for o, g in start.items():
+                    self.assertTrue(0.0 <= g.opacity <= 1.0)
+
+    def test_ring_delta(self):
+        self.assertEqual(core.ring_delta(0, 1, 10), 1)
+        self.assertEqual(core.ring_delta(0, 9, 10), -1)
+        self.assertEqual(core.ring_delta(3, 0, 10), -3)
+        self.assertEqual(core.ring_delta(0, 5, 10), 5)
+        self.assertEqual(core.ring_delta(0, 0, 10), 0)
+        self.assertEqual(core.ring_delta(0, 3, 0), 0)
+
+
+class PaletteTests(TmpMixin, unittest.TestCase):
+    def two_tone(self):
+        im = Image.new("RGB", (400, 225), (200, 30, 30))
+        im.paste((20, 40, 200), (0, 0, 200, 225))
+        p = self.tmp / "two.png"
+        im.save(p)
+        return p
+
+    def test_dominant_colors_finds_both_tones(self):
+        colors = core.dominant_colors(self.two_tone(), n=5)
+        self.assertEqual(len(colors), 2)
+        reds = [c for c in colors if c[0] > 150 and c[2] < 80]
+        blues = [c for c in colors if c[2] > 150 and c[0] < 80]
+        self.assertTrue(reds and blues, colors)
+
+    def test_similar_colors_are_merged(self):
+        p = self.tmp / "flat.png"
+        Image.new("RGB", (200, 100), (10, 10, 10)).save(p)
+        self.assertEqual(len(core.dominant_colors(p)), 1)
+
+    def test_palette_png_is_a_valid_transparent_image(self):
+        import io
+        png = core.palette_png([(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+        im = Image.open(io.BytesIO(png))
+        self.assertEqual(im.mode, "RGBA")
+        self.assertEqual(im.size, ((3 * 16 + 2 * 6) * 2, 16 * 2))
+        self.assertEqual(im.getpixel((0, 0))[3], 0, "corner outside the circle is transparent")
+        self.assertEqual(im.getpixel((16, 16))[:3], (255, 0, 0))
+
+    def test_palette_for_never_raises(self):
+        ok = core.palette_for(self.two_tone())
+        self.assertEqual(len(ok.colors), 2)
+        self.assertTrue(ok.png.startswith(b"\x89PNG"))
+        for bad in (None, self.tmp / "missing.jpg", self.tmp):
+            r = core.palette_for(bad)
+            self.assertEqual((r.colors, r.png), ([], b""))
+
+
+class UiConfigTests(TmpMixin, unittest.TestCase):
+    def test_defaults(self):
+        cfg = core.load_config(self.write_cfg({"profiles": []}))
+        self.assertEqual(cfg.ui, {"overlay": True, "animations": True})
+
+    def test_overrides(self):
+        cfg = core.load_config(self.write_cfg({"ui": {"overlay": False, "animations": False}, "profiles": []}))
+        self.assertEqual(cfg.ui, {"overlay": False, "animations": False})
+        self.assertEqual(cfg.problems, [])
+
+    def test_invalid_values_fall_back_and_are_reported(self):
+        cfg = core.load_config(self.write_cfg({"ui": {"overlay": "yes", "animations": False}, "profiles": []}))
+        self.assertEqual(cfg.ui, {"overlay": True, "animations": False})
+        self.assertIn("ui.overlay", cfg.problems[0])
+        cfg = core.load_config(self.write_cfg({"ui": 3, "profiles": []}))
+        self.assertEqual(cfg.ui, core.DEFAULT_UI)
+        self.assertIn("'ui' must be an object", cfg.problems[0])
+
+    def test_instances_do_not_share_the_defaults(self):
+        a = core.load_config(self.write_cfg({"ui": {"overlay": False}, "profiles": []}))
+        b = core.load_config(self.write_cfg({"profiles": []}))
+        self.assertTrue(b.ui["overlay"] and not a.ui["overlay"])
+        self.assertTrue(core.DEFAULT_UI["overlay"])
+
+
 class ErrorSummaryTests(unittest.TestCase):
     def test_strips_prefixes_and_truncates(self):
         text = "Error: a\nWarning: b\n\nError: c\nError: d\nError: e\n"

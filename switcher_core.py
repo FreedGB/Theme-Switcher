@@ -33,11 +33,15 @@ DEFAULT_WALLPAPER_DIR = "~/Pictures/Wallpapers"
 # --------------------------------------------------------------------------- #
 # Configuration
 # --------------------------------------------------------------------------- #
+DEFAULT_UI = {"overlay": True, "animations": True}
+
+
 @dataclass
 class Config:
     wallpaper_dir: Path
     profiles: list = field(default_factory=list)   # validated profile dicts
     problems: list = field(default_factory=list)   # human-readable messages
+    ui: dict = field(default_factory=lambda: dict(DEFAULT_UI))
 
 
 def resolve_wallpaper(wallpaper_dir: Path, wallpaper: str) -> Path | None:
@@ -77,6 +81,18 @@ def load_config(path: Path) -> Config:
     paths = data.get("paths")
     if isinstance(paths, dict) and isinstance(paths.get("wallpaper_dir"), str) and paths["wallpaper_dir"].strip():
         cfg.wallpaper_dir = Path(paths["wallpaper_dir"]).expanduser()
+
+    ui = data.get("ui")
+    if ui is not None:
+        if not isinstance(ui, dict):
+            cfg.problems.append(f"{path.name}: 'ui' must be an object")
+        else:
+            for key in DEFAULT_UI:
+                if key in ui:
+                    if isinstance(ui[key], bool):
+                        cfg.ui[key] = ui[key]
+                    else:
+                        cfg.problems.append(f"{path.name}: ui.{key} must be true or false (using {DEFAULT_UI[key]})")
 
     profiles = data.get("profiles", [])
     if not isinstance(profiles, list):
@@ -169,6 +185,246 @@ class ScrollAccumulator:
             return 0
         self._last_ms = now_ms
         return direction
+
+
+# --------------------------------------------------------------------------- #
+# Adaptive layout, color scheme, animation (pure helpers)
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class Layout:
+    """Logical pixel sizes of the five cards, derived from the screen size."""
+    center_w: int
+    center_h: int
+    side1_w: int
+    side1_h: int
+    side2_w: int
+    side2_h: int
+    spacing: int
+
+    @property
+    def pitch(self) -> int:
+        """Distance the strip moves when the selection changes by one card."""
+        return round((self.center_w + self.side1_w) / 2) + self.spacing
+
+    @property
+    def strip_width(self) -> int:
+        return self.center_w + 2 * self.side1_w + 2 * self.side2_w + 4 * self.spacing
+
+    # GTK clips what is drawn outside a widget's allocation. The skew (6 deg) and the
+    # drop shadows overflow the cards, so the strip gets a safety margin around it.
+    @property
+    def stage_width(self) -> int:
+        return self.strip_width + 2 * STAGE_PAD_X
+
+    @property
+    def stage_height(self) -> int:
+        return self.center_h + STAGE_PAD_TOP + STAGE_PAD_BOTTOM
+
+    def size_for(self, offset: int) -> tuple:
+        a = abs(offset)
+        if a == 0:
+            return self.center_w, self.center_h
+        if a == 1:
+            return self.side1_w, self.side1_h
+        return self.side2_w, self.side2_h
+
+
+STAGE_PAD_X = 56
+STAGE_PAD_TOP = 28
+STAGE_PAD_BOTTOM = 48
+
+CARD_ASPECT = 310 / 560          # height / width of the centre card (16:9-ish wallpaper crop)
+
+
+def layout_metrics(width: int, height: int) -> Layout:
+    """Card sizes for a screen of width x height logical pixels.
+
+    The centre card takes ~38 % of the width (bounded), never more than ~76 % of
+    the height in width terms, so five cards + search + info always fit.
+    Side cards are narrower *and* shorter, which gives a simple depth effect.
+    """
+    cw = max(440, min(980, round(0.38 * width)))
+    cw = min(cw, round(0.76 * height))
+    # never wider than what the screen can hold: stage = 1.92 * cw + 4 gaps + 2 side margins
+    fit = int((width - 32 - 2 * STAGE_PAD_X - 4 * 18) / 1.92)
+    cw = max(360, min(cw, fit))
+    ch = round(cw * CARD_ASPECT)
+    return Layout(
+        center_w=cw, center_h=ch,
+        side1_w=round(cw * 0.26), side1_h=round(ch * 0.90),
+        side2_w=round(cw * 0.20), side2_h=round(ch * 0.80),
+        spacing=18,
+    )
+
+
+@dataclass(frozen=True)
+class SchemeInfo:
+    key: str
+    label: str
+    glyph: str
+    dark: bool
+
+
+_SCHEMES = {
+    "prefer-dark": SchemeInfo("prefer-dark", "Dark", "\u263e", True),
+    "prefer-light": SchemeInfo("prefer-light", "Light", "\u2600", False),
+    "default": SchemeInfo("default", "System", "\u25d0", False),
+}
+
+
+def scheme_info(color_scheme) -> SchemeInfo:
+    """Describe a profile's color scheme. A profile without one gets
+    'prefer-dark', exactly like script.sh does."""
+    if color_scheme is None or color_scheme == "":
+        return _SCHEMES["prefer-dark"]
+    return _SCHEMES.get(color_scheme, _SCHEMES["default"])
+
+
+SLIDE_DURATION_MS = 260
+
+
+def ease_out_cubic(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 3
+
+
+@dataclass(frozen=True)
+class Geo:
+    """Position and size of a card inside the stage (logical px, origin = top-left)."""
+    x: float
+    y: float
+    w: float
+    h: float
+    opacity: float = 1.0
+
+
+def _width_at(layout: Layout, distance: int) -> int:
+    return layout.center_w if distance == 0 else layout.side1_w if distance == 1 else layout.side2_w
+
+
+def slot_geometry(layout: Layout, offset: int) -> Geo:
+    """Where the card at `offset` (0 = selected) sits. Offsets beyond +-2 are
+    extrapolated (same size as +-2), used for cards sliding in from outside."""
+    w, h = layout.size_for(offset)
+    if offset == 0:
+        left = -layout.center_w / 2
+    elif offset > 0:
+        left = layout.center_w / 2 + layout.spacing
+        for j in range(1, offset):
+            left += _width_at(layout, j) + layout.spacing
+    else:
+        right = -layout.center_w / 2 - layout.spacing
+        for j in range(1, -offset):
+            right -= _width_at(layout, j) + layout.spacing
+        left = right - w
+    return Geo(x=left + layout.stage_width / 2,
+               y=STAGE_PAD_TOP + (layout.center_h - h) / 2, w=w, h=h)
+
+
+def lerp_geo(a: Geo, b: Geo, t: float) -> Geo:
+    t = max(0.0, min(1.0, t))
+    mix = lambda p, q: p + (q - p) * t
+    return Geo(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w), mix(a.h, b.h), mix(a.opacity, b.opacity))
+
+
+def source_offset(offset: int, delta: int, n: int, visible) -> int:
+    """Slot the item now shown at `offset` occupied before the selection moved
+    by `delta` (accounting for the ring when there are only a few profiles)."""
+    base = offset + delta
+    if base in visible:
+        return base
+    for k in (1, -1, 2, -2):
+        if base + k * n in visible:
+            return base + k * n
+    return base
+
+
+def start_geometries(layout: Layout, n: int, delta: int, current: dict) -> dict:
+    """Geometry each visible slot starts from when the selection moves by `delta`.
+
+    `current` maps offset -> Geo as currently displayed (possibly mid-animation),
+    so chained moves flow into each other. An item that comes from outside the
+    visible range starts transparent at the extrapolated position."""
+    visible = set(visible_offsets(n))
+    out = {}
+    for o in visible:
+        src = source_offset(o, delta, n, visible)
+        geo = current.get(src) or slot_geometry(layout, src)
+        if src not in visible:
+            geo = Geo(geo.x, geo.y, geo.w, geo.h, 0.0)
+        out[o] = geo
+    return out
+
+
+def ring_delta(from_idx: int, to_idx: int, n: int) -> int:
+    """Signed shortest step count between two indexes of a ring of n items."""
+    if n <= 0:
+        return 0
+    d = (to_idx - from_idx) % n
+    return d - n if d > n // 2 else d
+
+
+# --------------------------------------------------------------------------- #
+# color palette of a wallpaper
+# --------------------------------------------------------------------------- #
+def dominant_colors(image_path, n: int = 5, min_distance: float = 48.0) -> list:
+    """Up to n visually distinct dominant colors, most frequent first."""
+    with Image.open(image_path) as im:
+        im = im.convert("RGB")
+        im.thumbnail((96, 54))
+        q = im.quantize(colors=14, method=Image.Quantize.MEDIANCUT)
+        pal = q.getpalette() or []
+        counts = sorted(q.getcolors() or [], reverse=True)
+    colors = []
+    for _count, idx in counts:
+        rgb = tuple(pal[idx * 3: idx * 3 + 3])
+        if len(rgb) < 3:
+            continue
+        if all(sum((a - b) ** 2 for a, b in zip(rgb, c)) ** 0.5 >= min_distance for c in colors):
+            colors.append(rgb)
+            if len(colors) == n:
+                break
+    return colors
+
+
+PALETTE_DOT = 16     # logical px
+PALETTE_GAP = 6
+
+
+def palette_png(colors, dot: int = PALETTE_DOT, gap: int = PALETTE_GAP, scale: int = 2) -> bytes:
+    """Row of anti-aliased round swatches as PNG bytes (rendered at `scale`x for HiDPI)."""
+    import io
+    from PIL import ImageDraw
+    n = max(1, len(colors))
+    w, h = n * dot + (n - 1) * gap, dot
+    ss = 4                                           # supersampling for smooth edges
+    big = Image.new("RGBA", (w * scale * ss, h * scale * ss), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    for i, c in enumerate(colors):
+        x0 = i * (dot + gap) * scale * ss
+        box = (x0, 0, x0 + dot * scale * ss - 1, dot * scale * ss - 1)
+        d.ellipse(box, fill=tuple(c) + (255,), outline=(255, 255, 255, 70), width=scale * ss)
+    img = big.resize((w * scale, h * scale), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@dataclass
+class PaletteResult:
+    colors: list
+    png: bytes          # empty when no wallpaper could be read
+
+
+def palette_for(src) -> PaletteResult:
+    """Worker entry point: palette of a wallpaper (via its cached thumbnail). Never raises."""
+    if src is None:
+        return PaletteResult([], b"")
+    try:
+        colors = dominant_colors(get_thumb(Path(src)))
+        return PaletteResult(colors, palette_png(colors) if colors else b"")
+    except Exception:
+        return PaletteResult([], b"")
 
 
 # --------------------------------------------------------------------------- #

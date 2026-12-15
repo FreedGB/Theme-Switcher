@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Theme Switcher - applies a theme profile: wallpaper, GTK/icon theme,
-# colour scheme, GNOME Shell theme and VS Code theme.
+# color scheme, GNOME Shell theme and VS Code theme.
 #
 # Exit status:
 #   0  everything was applied
@@ -120,9 +120,27 @@ find_dir_in() {
     return 1
 }
 
-# searched_list <function> : "dir1, dir2, ..." without duplicates, for messages
+# searched_list <function listing directories> : short, readable list for error messages:
+# normalised (no "//"), without duplicates, $HOME shown as "~", at most 4 entries.
 searched_list() {
-    "$1" | awk 'NF && !seen[$0]++' | paste -sd, - | sed 's/,/, /g'
+    local d seen="|" shown=0 total=0 out=""
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        d=$(printf '%s' "$d" | tr -s '/')
+        d=${d%/}
+        case "$seen" in *"|$d|"*) continue ;; esac
+        seen="$seen$d|"
+        total=$((total + 1))
+        case "$d" in "$HOME"/*) d="~${d#"$HOME"}" ;; esac
+        if [ "$shown" -lt 4 ]; then
+            out="${out:+$out, }$d"
+            shown=$((shown + 1))
+        fi
+    done < <("$1")
+    if [ "$total" -gt "$shown" ]; then
+        out="$out, +$((total - shown)) more"
+    fi
+    printf '%s' "$out"
 }
 
 # is_theme_link <path> : a symlink that points into a themes directory,
@@ -288,7 +306,7 @@ apply_profile() {
         fi
     fi
 
-    # 2. Icons and colour scheme
+    # 2. Icons and color scheme
     if [ -z "$icon_theme" ]; then
         warn "this profile defines no icon_theme: the current icon theme was kept"
     elif find_dir_in "$icon_theme" icon_search_dirs >/dev/null; then
