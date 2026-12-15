@@ -52,6 +52,35 @@ entry.search-pill:focus-within {
     background-color: rgba(24, 24, 37, 0.96);
 }
 
+/* Icons (magnifier, clear button) and placeholder get explicit colours: otherwise they
+ * follow the *system* GTK theme, which can be the opposite of the profile's scheme. */
+entry.search-pill image {
+    color: rgba(205, 214, 244, 0.85);
+}
+
+entry.search-pill text placeholder {
+    color: rgba(205, 214, 244, 0.60);
+    opacity: 1;
+}
+
+entry.search-pill text selection {
+    background-color: #89b4fa;
+    color: #1e1e2e;
+}
+
+.scheme-light entry.search-pill image {
+    color: rgba(76, 79, 105, 0.90);
+}
+
+.scheme-light entry.search-pill text placeholder {
+    color: rgba(76, 79, 105, 0.65);
+}
+
+.scheme-light entry.search-pill text selection {
+    background-color: #1e66f5;
+    color: #eff1f5;
+}
+
 .scheme-light entry.search-pill {
     background-color: rgba(239, 241, 245, 0.94);
     color: #4c4f69;

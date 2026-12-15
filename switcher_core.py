@@ -33,7 +33,7 @@ DEFAULT_WALLPAPER_DIR = "~/Pictures/Wallpapers"
 # --------------------------------------------------------------------------- #
 # Configuration
 # --------------------------------------------------------------------------- #
-DEFAULT_UI = {"overlay": True, "animations": True}
+DEFAULT_UI = {"animations": True, "light_overlay": False}
 
 
 @dataclass

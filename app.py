@@ -31,7 +31,6 @@ SWITCHER_SCRIPT = BASE_DIR / "script.sh"
 APPLY_TIMEOUT_S = 20      # script.sh normally takes well under a second
 PREFETCH_RADIUS = 3       # thumbnails prepared ahead of time on each side of the selection
 MAX_TEXTURES = 16         # decoded thumbnails kept in memory (~2.8 MB each)
-WINDOWED_REFERENCE = (1100, 800)   # layout used when ui.overlay is false
 OFFSETS = (-2, -1, 0, 1, 2)
 
 HINT = "{pos} / {n}     \u00b7     \u2190 \u2192  navigate     \u00b7     Enter  apply     \u00b7     Esc  close"
@@ -53,14 +52,10 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         self.selected_idx = 0
         self.slots = []
 
-        self._overlay_mode = bool(self.config.ui["overlay"])
         self._animations = bool(self.config.ui["animations"])
-        if self._overlay_mode:
-            self._layout = core.layout_metrics(*self._screen_size())
-            self.maximize()
-        else:
-            self._layout = core.layout_metrics(*WINDOWED_REFERENCE)
-            self.set_default_size(self._layout.stage_width + 48, self._layout.stage_height + 260)
+        self._light_overlay = bool(self.config.ui["light_overlay"])
+        self._layout = core.layout_metrics(*self._screen_size())
+        self.maximize()
 
         self._textures = OrderedDict()   # thumbnail path -> Gdk.Texture (LRU)
         self._pending = set()            # wallpaper paths being processed by a worker
@@ -82,7 +77,7 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         # ---- widget tree -------------------------------------------------
         self.outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.outer.add_css_class("ts-root")
-        self.outer.add_css_class("ts-overlay" if self._overlay_mode else "ts-windowed")
+        self.outer.add_css_class("ts-overlay")
         self.outer.add_css_class("scheme-dark")
         self.outer.set_hexpand(True)
         self.outer.set_vexpand(True)
@@ -210,8 +205,7 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         backdrop.connect("released", self.on_backdrop_clicked)
         self.outer.add_controller(backdrop)
 
-        if self._overlay_mode:
-            self.connect("map", self._on_map)
+        self.connect("map", self._on_map)
 
         if self.config.problems:
             shown = core.summarize_errors("\n".join(self.config.problems), hint="")
@@ -472,7 +466,8 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
 
         for cls in ("scheme-dark", "scheme-light"):
             self.outer.remove_css_class(cls)
-        self.outer.add_css_class("scheme-dark" if scheme.dark else "scheme-light")
+        dark = scheme.dark or not self._light_overlay
+        self.outer.add_css_class("scheme-dark" if dark else "scheme-light")
 
         self._set_chip(self.chips["mode"], scheme.glyph, scheme.label)
         self._set_chip(self.chips["gtk"], "GTK", item.get("gtk_theme"))
@@ -576,7 +571,7 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
             self.apply_current()
 
     def on_backdrop_clicked(self, _gesture, _n_press, x, y):
-        if not self._overlay_mode or self._applying:
+        if self._applying:
             return
         picked = self.outer.pick(x, y, Gtk.PickFlags.DEFAULT)
         if picked in (self.outer, self.root, self.strip):

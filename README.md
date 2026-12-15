@@ -111,12 +111,12 @@ Profile names must be unique (if two profiles share a name, only the first one i
 ### 3. Interface options (optional)
 
 ```json
-"ui": { "overlay": true, "animations": true }
+"ui": { "animations": true, "light_overlay": false }
 ```
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `overlay` | `true` | The switcher covers the work area with a dimmed backdrop; the cards are sized for your monitor, and clicking outside them closes it. Set to `false` for the former small floating window. |
+| `light_overlay` | `true` | The backdrop and the interface follow the selected profile's `color_scheme` and turn light for light profiles. Set to `false` to keep them dark all the time, which avoids flashing the screen when you flip through a mix of light and dark profiles (the mode tag still shows ☀ Light). |
 | `animations` | `true` | Cards slide and resize into place. They are also disabled automatically when the desktop's animations are turned off (GNOME *Settings > Accessibility > Reduce animation*). |
 
 

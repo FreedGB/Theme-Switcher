@@ -452,26 +452,32 @@ class PaletteTests(TmpMixin, unittest.TestCase):
 class UiConfigTests(TmpMixin, unittest.TestCase):
     def test_defaults(self):
         cfg = core.load_config(self.write_cfg({"profiles": []}))
-        self.assertEqual(cfg.ui, {"overlay": True, "animations": True})
+        self.assertEqual(cfg.ui, {"animations": True, "light_overlay": False})
 
     def test_overrides(self):
-        cfg = core.load_config(self.write_cfg({"ui": {"overlay": False, "animations": False}, "profiles": []}))
-        self.assertEqual(cfg.ui, {"overlay": False, "animations": False})
+        cfg = core.load_config(self.write_cfg({"ui": {"light_overlay": False, "animations": False}, "profiles": []}))
+        self.assertEqual(cfg.ui, {"animations": False, "light_overlay": False})
         self.assertEqual(cfg.problems, [])
 
     def test_invalid_values_fall_back_and_are_reported(self):
-        cfg = core.load_config(self.write_cfg({"ui": {"overlay": "yes", "animations": False}, "profiles": []}))
-        self.assertEqual(cfg.ui, {"overlay": True, "animations": False})
-        self.assertIn("ui.overlay", cfg.problems[0])
+        cfg = core.load_config(self.write_cfg({"ui": {"light_overlay": "yes", "animations": False}, "profiles": []}))
+        self.assertEqual(cfg.ui, {"animations": False, "light_overlay": False})
+        self.assertIn("ui.light_overlay", cfg.problems[0])
         cfg = core.load_config(self.write_cfg({"ui": 3, "profiles": []}))
         self.assertEqual(cfg.ui, core.DEFAULT_UI)
         self.assertIn("'ui' must be an object", cfg.problems[0])
 
+    def test_removed_overlay_option_is_ignored_silently(self):
+        """Configs written for the previous version (windowed mode) must keep working."""
+        cfg = core.load_config(self.write_cfg({"ui": {"overlay": False, "animations": True}, "profiles": []}))
+        self.assertEqual(cfg.ui, {"animations": True, "light_overlay": False})
+        self.assertEqual(cfg.problems, [])
+
     def test_instances_do_not_share_the_defaults(self):
-        a = core.load_config(self.write_cfg({"ui": {"overlay": False}, "profiles": []}))
+        a = core.load_config(self.write_cfg({"ui": {"light_overlay": True}, "profiles": []}))
         b = core.load_config(self.write_cfg({"profiles": []}))
-        self.assertTrue(b.ui["overlay"] and not a.ui["overlay"])
-        self.assertTrue(core.DEFAULT_UI["overlay"])
+        self.assertTrue(b.ui["light_overlay"] != a.ui["light_overlay"])
+        self.assertFalse(core.DEFAULT_UI["light_overlay"])
 
 
 class ErrorSummaryTests(unittest.TestCase):
