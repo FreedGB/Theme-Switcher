@@ -123,6 +123,9 @@ Launch the GTK4 interface:
 ~/Theme-Switcher/app.py
 ```
 
+[theme-switcher-demo.webm](https://github.com/user-attachments/assets/7d29b680-236d-41d9-86a9-0476cecaa580)
+
+
 - **Type in `Search...`**: Filter profiles by substring match on profile name, wallpaper filename, or GTK theme.
 
 - **`Left` / `Right` arrow keys or Mouse / Trackpad scroll**: Cycle through profiles. While you are typing in the search box, the arrows move the text cursor; they navigate once the box is empty or the cursor is at the matching end. `Home` / `End` jump to the first / last profile (empty search box).
