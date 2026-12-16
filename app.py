@@ -9,7 +9,6 @@ Developed and checked against GTK 4.14 (Ubuntu 24.04). Older 4.x releases may wo
 with a plainer look, GTK 4.6 (Ubuntu 22.04) is untested.
 """
 import html
-import os
 import shutil
 import subprocess
 from collections import OrderedDict
@@ -24,7 +23,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 import switcher_core as core
 
 BASE_DIR = Path(__file__).resolve().parent
-PROFILES_FILE = Path(os.environ.get("PROFILES_FILE") or BASE_DIR / "profiles.json")
+PROFILES_FILE = core.config_path()      # ~/.config/theme-switcher/profiles.json (see ensure_config)
 STYLE_FILE = BASE_DIR / "style.css"
 SWITCHER_SCRIPT = BASE_DIR / "script.sh"
 
@@ -46,7 +45,10 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         self.executor = executor
         self.set_decorated(False)
 
+        init = core.ensure_config(PROFILES_FILE)          # first launch: create it from default_profiles.json
         self.config = core.load_config(PROFILES_FILE)
+        if init.error:
+            self.config.problems.insert(0, init.error)
         self.profiles = self.config.profiles
         self.filtered = list(self.profiles)
         self.selected_idx = 0
@@ -210,6 +212,9 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         if self.config.problems:
             shown = core.summarize_errors("\n".join(self.config.problems), hint="")
             self._set_status(shown, "warning" if self.profiles else "error")
+        elif init.created:
+            self._set_status(f"First launch: created {core.display_path(PROFILES_FILE)}\n"
+                             "Add your profiles there (see the README).", "info")
 
         self.update_strip()
 
@@ -398,7 +403,8 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
             self.meta_box.set_visible(False)
             self.hint_label.set_visible(False)
             self.empty_label.set_label(
-                "No matching themes" if self.profiles else "No profile configured - see README (profiles.json)")
+                "No matching themes" if self.profiles
+                else f"No profile configured - add some to {core.display_path(PROFILES_FILE)}")
             self.empty_label.set_visible(True)
             return
 
@@ -642,7 +648,6 @@ class WallpaperSwitcherWindow(Gtk.ApplicationWindow):
         try:
             launcher = Gio.SubprocessLauncher.new(
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
-            launcher.setenv("PROFILES_FILE", str(PROFILES_FILE), True)
             # run through bash: works even if the exec bit was lost (zip, some file managers)
             proc = launcher.spawnv(["bash", str(SWITCHER_SCRIPT), "--apply", name])
         except GLib.Error as e:

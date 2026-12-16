@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -43,8 +44,8 @@ class TmpMixin:
 
 
 class ConfigTests(TmpMixin, unittest.TestCase):
-    def test_repository_template_loads_without_error(self):
-        cfg = core.load_config(ROOT / "profiles.json")
+    def test_repository_default_config_loads_without_error(self):
+        cfg = core.load_config(ROOT / "default_profiles.json")
         self.assertEqual(cfg.profiles, [])
         self.assertEqual(cfg.problems, [])
 
@@ -478,6 +479,80 @@ class UiConfigTests(TmpMixin, unittest.TestCase):
         b = core.load_config(self.write_cfg({"profiles": []}))
         self.assertTrue(b.ui["light_overlay"] != a.ui["light_overlay"])
         self.assertFalse(core.DEFAULT_UI["light_overlay"])
+
+
+class ConfigLocationTests(TmpMixin, unittest.TestCase):
+    def with_env(self, **env):
+        patcher = mock.patch.dict(os.environ, env, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_honours_xdg_config_home(self):
+        self.with_env(XDG_CONFIG_HOME=str(self.tmp / "cfg"))
+        self.assertEqual(core.config_path(), self.tmp / "cfg" / "theme-switcher" / "profiles.json")
+
+    def test_falls_back_to_dot_config(self):
+        for bad in ("", "relative/path"):
+            self.with_env(XDG_CONFIG_HOME=bad, HOME=str(self.tmp))
+            self.assertEqual(core.config_path(), self.tmp / ".config" / "theme-switcher" / "profiles.json", bad)
+
+    def test_display_path(self):
+        self.with_env(HOME=str(self.tmp))
+        self.assertEqual(core.display_path(self.tmp / ".config" / "x"), "~/.config/x")
+        self.assertEqual(core.display_path(self.tmp), "~")
+        self.assertEqual(core.display_path(Path("/etc/x")), "/etc/x")
+        self.assertEqual(core.display_path(Path(str(self.tmp) + "-other/x")), str(self.tmp) + "-other/x")
+
+
+class ConfigInitTests(TmpMixin, unittest.TestCase):
+    def default(self, text='{"profiles": []}'):
+        p = self.tmp / "default.json"
+        p.write_text(text)
+        return p
+
+    def test_creates_directory_and_file_from_the_default(self):
+        target = self.tmp / "a" / "b" / "profiles.json"
+        r = core.ensure_config(target, self.default('{"profiles": [{"name": "X"}]}'))
+        self.assertTrue(r.created)
+        self.assertEqual((r.source, r.error), ("default.json", ""))
+        self.assertEqual(json.loads(target.read_text())["profiles"][0]["name"], "X")
+        self.assertEqual([p.name for p in target.parent.iterdir()], ["profiles.json"], "no temp file left")
+
+    def test_existing_file_is_never_touched(self):
+        target = self.write_cfg("MY PROFILES, NOT EVEN JSON")
+        r = core.ensure_config(target, self.default())
+        self.assertFalse(r.created)
+        self.assertEqual(target.read_text(), "MY PROFILES, NOT EVEN JSON")
+
+    def test_existing_directory_without_file(self):
+        (self.tmp / "d").mkdir()
+        r = core.ensure_config(self.tmp / "d" / "profiles.json", self.default())
+        self.assertTrue(r.created)
+
+    def test_broken_or_missing_default_falls_back_to_builtin(self):
+        for label, default in (("missing", self.tmp / "nope.json"), ("invalid", self.default("{ nope"))):
+            target = self.tmp / label / "profiles.json"
+            r = core.ensure_config(target, default)
+            self.assertTrue(r.created, label)
+            self.assertEqual(r.source, "built-in defaults")
+            cfg = core.load_config(target)
+            self.assertEqual((cfg.profiles, cfg.problems), ([], []))
+
+    def test_unwritable_location_reports_an_error(self):
+        blocker = self.tmp / "file"
+        blocker.write_text("x")                                   # a file where a directory is needed
+        r = core.ensure_config(blocker / "sub" / "profiles.json", self.default())
+        self.assertFalse(r.created)
+        self.assertIn("Cannot create", r.error)
+
+    def test_repository_default_is_what_gets_installed(self):
+        target = self.tmp / "profiles.json"
+        r = core.ensure_config(target)                            # real default_profiles.json
+        self.assertEqual(r.source, "default_profiles.json")
+        self.assertEqual(json.loads(target.read_text()), json.loads((ROOT / "default_profiles.json").read_text()))
+
+    def test_builtin_default_matches_the_shipped_default(self):
+        self.assertEqual(core.BUILTIN_DEFAULT_CONFIG, json.loads((ROOT / "default_profiles.json").read_text()))
 
 
 class ErrorSummaryTests(unittest.TestCase):

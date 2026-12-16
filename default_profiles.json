@@ -4,6 +4,9 @@
     "gtk_themes_dir": "~/.themes",
     "vscode_settings_file": "~/.config/Code/User/settings.json"
   },
-  "ui": { "animations": true, "light_overlay": false },
+  "ui": {
+    "animations": true,
+    "light_overlay": false
+  },
   "profiles": []
 }

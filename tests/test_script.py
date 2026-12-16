@@ -9,12 +9,17 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "script.sh"
+sys.path.insert(0, str(ROOT))
+
+import switcher_core  # noqa: E402
 
 STUB = """#!/bin/sh
 printf '%s\\n' "{name} $*" >> "$STUBLOG"
@@ -45,7 +50,7 @@ class ScriptTests(unittest.TestCase):
             "HOME": str(self.home),
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "STUBLOG": str(self.log),
-            "PROFILES_FILE": str(self.tmp / "profiles.json"),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
             "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_DATA_DIRS": str(self.tmp / "empty-share"),
         }
@@ -69,7 +74,8 @@ class ScriptTests(unittest.TestCase):
     def profiles(self, *profiles, paths=None):
         data = {"paths": paths or {"wallpaper_dir": "~/Pictures/Wallpapers", "gtk_themes_dir": "~/.themes"},
                 "profiles": list(profiles)}
-        (self.tmp / "profiles.json").write_text(json.dumps(data))
+        self.config_file.parent.mkdir(parents=True, exist_ok=True)
+        self.config_file.write_text(json.dumps(data))
 
     def run_script(self, *args, extra_env=None):
         env = {**os.environ, **self.env, **(extra_env or {})}
@@ -77,6 +83,10 @@ class ScriptTests(unittest.TestCase):
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+    @property
+    def config_file(self):
+        return self.home / ".config" / "theme-switcher" / "profiles.json"
 
     @property
     def gtk4(self):
@@ -311,15 +321,60 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("not found", r.stderr)
 
     def test_invalid_json_config(self):
-        (self.tmp / "profiles.json").write_text("{ nope")
+        self.config_file.parent.mkdir(parents=True, exist_ok=True)
+        self.config_file.write_text("{ nope")
         r = self.run_script("--list")
         self.assertEqual(r.returncode, 2)
         self.assertIn("not valid JSON", r.stderr)
 
-    def test_missing_config(self):
+    # -- configuration location and first run ------------------------------ #
+    def test_first_run_creates_the_config_from_the_default(self):
+        self.assertFalse(self.config_file.exists())
         r = self.run_script("--list")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(self.config_file.read_text()),
+                         json.loads((ROOT / "default_profiles.json").read_text()))
+        self.assertIn("created", r.stderr)
+        self.assertEqual(r.stdout, "", "the note goes to stderr so --list output stays clean")
+        self.assertEqual([p.name for p in self.config_file.parent.iterdir()], ["profiles.json"], "no temp file left")
+
+    def test_existing_config_is_never_overwritten(self):
+        self.profiles({"name": "Mine"})
+        before = self.config_file.read_text()
+        r = self.run_script("--list")
+        self.assertEqual(r.stdout.split(), ["Mine"])
+        self.assertNotIn("created", r.stderr)
+        self.assertEqual(self.config_file.read_text(), before)
+
+    def test_existing_directory_without_file(self):
+        self.config_file.parent.mkdir(parents=True)
+        self.assertEqual(self.run_script("--list").returncode, 0)
+        self.assertTrue(self.config_file.is_file())
+
+    def test_missing_default_and_missing_config_is_a_clear_error(self):
+        lone = self.tmp / "lone"
+        lone.mkdir()
+        shutil.copy(SCRIPT, lone / "script.sh")                 # no default_profiles.json next to it
+        env = {**os.environ, **self.env}
+        r = subprocess.run(["bash", str(lone / "script.sh"), "--list"], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         self.assertIn("not found", r.stderr)
+
+    def test_script_and_app_agree_on_the_config_path(self):
+        cases = {
+            "absolute": str(self.home / "xdg"),
+            "empty": "",                                        # ignored: falls back to ~/.config
+            "relative": "relative/dir",                         # invalid per the XDG spec: ignored
+        }
+        for label, value in cases.items():
+            with self.subTest(label):
+                shutil.rmtree(self.home / ".config" / "theme-switcher", ignore_errors=True)
+                shutil.rmtree(self.home / "xdg", ignore_errors=True)
+                with mock.patch.dict(os.environ, {"HOME": str(self.home), "XDG_CONFIG_HOME": value}):
+                    expected = switcher_core.config_path()
+                r = self.run_script("--list", extra_env={"XDG_CONFIG_HOME": value})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(expected.is_file(), f"script did not create {expected}")
 
     def test_duplicate_names_warn_and_use_first(self):
         self.icons("First")

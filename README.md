@@ -27,7 +27,7 @@ Theme-Switcher/
 ├── switcher_core.py    # GTK-free logic: config, thumbnails/cache, carousel layout, scrolling
 ├── script.sh           # Applies a theme profile (usable via app.py or CLI)
 ├── vscode_theme.py     # Comment-safe editor for VS Code's settings.json (used by script.sh)
-├── profiles.json       # Paths and theme profiles (single source of truth)
+├── default_profiles.json  # Template copied to ~/.config/theme-switcher/ on first launch
 ├── style.css           # GTK4 CSS: overlay backdrop, cards, chips, dark and light palettes
 ├── tests/              # Unit and integration tests (python3 -m unittest discover -s tests -t .)
 ├── img/                # Screenshot and demo video
@@ -74,12 +74,14 @@ chmod +x app.py script.sh vscode_theme.py
 
 
 
-## Configuration (`profiles.json`)
+## Configuration (`~/.config/theme-switcher/profiles.json`)
 
-All user-specific paths and theme definitions live in `profiles.json`. The one in this repository is an editable template with an empty `profiles` list.
+All user-specific paths, interface options and theme definitions live in **`~/.config/theme-switcher/profiles.json`**, outside the repository, so a `git pull` can never overwrite your profiles. (`$XDG_CONFIG_HOME` is honoured: with `XDG_CONFIG_HOME=/some/dir` the file is `/some/dir/theme-switcher/profiles.json`.)
+
+The first time the app (or `script.sh`) runs, it creates that folder and file from the repository's `default_profiles.json`, which has an empty `profiles` list. An existing file is never touched, and the template is never read again.
 
 > [!IMPORTANT]
-> Add at least one profile to `profiles.json`. Until then the app opens and shows "No profile configured". Configuration problems (missing file, invalid JSON, profile without a name, duplicate names) are shown at the bottom of the window instead of crashing the app. You can point both the app and the CLI to another file with the `PROFILES_FILE` environment variable.
+> Add at least one profile to that file. Until then the app opens and shows "No profile configured - add some to ~/.config/theme-switcher/profiles.json". Configuration problems (invalid JSON, profile without a name, duplicate names) are shown at the bottom of the window instead of crashing the app.
 
 ### 1. Paths
 
@@ -94,7 +96,7 @@ Configure where your wallpapers, themes, and editor settings are located(`~` pat
 
 ### 2. Profiles
 
-Add or edit entries in the `profiles` array in `profiles.json`:
+Add or edit entries in the `profiles` array of your `profiles.json`:
 
 
 | Field | Description |

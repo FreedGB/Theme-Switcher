@@ -36,6 +36,71 @@ DEFAULT_WALLPAPER_DIR = "~/Pictures/Wallpapers"
 DEFAULT_UI = {"animations": True, "light_overlay": False}
 
 
+APP_DIR_NAME = "theme-switcher"
+DEFAULT_CONFIG_FILE = Path(__file__).resolve().parent / "default_profiles.json"
+
+# Used only if default_profiles.json is missing or unreadable (broken install).
+BUILTIN_DEFAULT_CONFIG = {
+    "paths": {
+        "wallpaper_dir": "~/Pictures/Wallpapers",
+        "gtk_themes_dir": "~/.themes",
+        "vscode_settings_file": "~/.config/Code/User/settings.json",
+    },
+    "ui": {"animations": True, "light_overlay": False},
+    "profiles": [],
+}
+
+
+def config_path() -> Path:
+    """User configuration file: $XDG_CONFIG_HOME/theme-switcher/profiles.json
+    (~/.config/theme-switcher/profiles.json by default). script.sh computes the
+    same path; tests/test_script.py checks that both agree."""
+    base = os.environ.get("XDG_CONFIG_HOME", "")
+    root = Path(base) if base and Path(base).is_absolute() else Path.home() / ".config"
+    return root / APP_DIR_NAME / "profiles.json"
+
+
+def display_path(p) -> str:
+    """Path for messages: $HOME shown as ~."""
+    s, home = str(p), str(Path.home())
+    return "~" + s[len(home):] if s == home or s.startswith(home + os.sep) else s
+
+
+@dataclass
+class InitResult:
+    created: bool = False     # the file did not exist and was just created
+    source: str = ""          # what it was created from
+    error: str = ""           # why it could not be created
+
+
+def ensure_config(path=None, default=None) -> InitResult:
+    """First launch: create the config directory and the config file from
+    default_profiles.json. An existing file is never touched."""
+    path = Path(path) if path else config_path()
+    default = Path(default) if default else DEFAULT_CONFIG_FILE
+    if path.exists():
+        return InitResult()
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            text = default.read_text(encoding="utf-8")
+            json.loads(text)                       # never copy a broken template
+            source = default.name
+        except (OSError, ValueError):
+            text = json.dumps(BUILTIN_DEFAULT_CONFIG, indent=2) + "\n"
+            source = "built-in defaults"
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)                      # atomic: no half-written config
+        return InitResult(created=True, source=source)
+    except OSError as e:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return InitResult(error=f"Cannot create {display_path(path)}: {e.strerror or e}")
+
+
 @dataclass
 class Config:
     wallpaper_dir: Path

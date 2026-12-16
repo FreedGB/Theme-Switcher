@@ -12,7 +12,15 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROFILES_FILE="${PROFILES_FILE:-$SCRIPT_DIR/profiles.json}"
+# User configuration lives outside the repository, so `git pull` never overwrites it.
+# Must match config_path() in switcher_core.py (tests/test_script.py checks it).
+case "${XDG_CONFIG_HOME:-}" in
+    /*) CONFIG_BASE="$XDG_CONFIG_HOME" ;;
+    *)  CONFIG_BASE="$HOME/.config" ;;
+esac
+CONFIG_DIR="$CONFIG_BASE/theme-switcher"
+PROFILES_FILE="$CONFIG_DIR/profiles.json"
+DEFAULT_PROFILES_FILE="$SCRIPT_DIR/default_profiles.json"
 DEFAULT_WALLPAPER_DIR="~/Pictures/Wallpapers"
 GTK4_DIR="$HOME/.config/gtk-4.0"
 GTK4_ITEMS=(gtk.css gtk-dark.css assets)
@@ -60,8 +68,22 @@ dconf_quote() {
     printf "'%s'" "$s"
 }
 
+# First run: create the config from default_profiles.json (never overwrites an existing file)
+init_config() {
+    [ -e "$PROFILES_FILE" ] && return 0
+    [ -f "$DEFAULT_PROFILES_FILE" ] || return 0     # reported by preflight
+    local tmp="$PROFILES_FILE.tmp.$$"
+    if mkdir -p "$CONFIG_DIR" && cp -- "$DEFAULT_PROFILES_FILE" "$tmp" && mv -- "$tmp" "$PROFILES_FILE"; then
+        printf 'Note: created %s from default_profiles.json\n' "$PROFILES_FILE" >&2
+    else
+        rm -f -- "$tmp"
+        die "cannot create $PROFILES_FILE"
+    fi
+}
+
 preflight() {
     command -v jq >/dev/null 2>&1 || die "jq is required (sudo apt install jq)"
+    init_config
     [ -f "$PROFILES_FILE" ] || die "profiles.json not found at $PROFILES_FILE"
     local msg
     msg=$(jq empty "$PROFILES_FILE" 2>&1) || die "$PROFILES_FILE is not valid JSON: $msg"
@@ -360,8 +382,8 @@ $(basename "$0") <Profile Name>               Shorthand for --apply
 $(basename "$0")                              Interactive selector (uses fzf if installed)
 $(basename "$0") -h, --help                   Show this help message
 
-Environment Variables:
-PROFILES_FILE        Path to profiles config (default: $SCRIPT_DIR/profiles.json)
+Configuration file: $PROFILES_FILE
+(created from default_profiles.json on first run; \$XDG_CONFIG_HOME is honoured)
 
 Exit status: 0 success, 1 a step failed, 2 usage/configuration problem.
 EOF
